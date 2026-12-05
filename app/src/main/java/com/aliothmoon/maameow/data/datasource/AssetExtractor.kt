@@ -134,7 +134,11 @@ class AssetExtractor(
                 )
                 throw IllegalStateException("Assets 清单文件不存在，请重新构建项目", manifestError)
             }
-            val allFiles = manifest.files.filter { it.startsWith("$assetDir/") }
+            val allFiles = manifest.files.filter { path ->
+                path.startsWith("$assetDir/") && path.split('/').none {
+                    it == ".DS_Store" || it.startsWith("._") || it == "__MACOSX"
+                }
+            }
             totalFiles = allFiles.size
             runSession?.recordManifest(
                 loadMs = manifestLoadMs,

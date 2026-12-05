@@ -3,6 +3,7 @@ package com.aliothmoon.maameow.data.preferences
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.constant.OFFICIAL_SHIZUKU_PACKAGE
 import com.aliothmoon.maameow.data.model.InfrastConfig
+import com.aliothmoon.maameow.data.model.RecruitProfileMigration
 import com.aliothmoon.maameow.data.model.TaskProfile
 import com.aliothmoon.maameow.data.notification.NotificationSettings
 import com.aliothmoon.maameow.data.notification.NotificationSettingsManager
@@ -63,7 +64,7 @@ class ConfigBackupManager(
      */
     suspend fun importFrom(inputStream: InputStream) = withContext(Dispatchers.IO) {
         val content = inputStream.use { it.readTextAtMost(MAX_IMPORT_BYTES) }
-        val backup = json.decodeFromString(ConfigBackup.serializer(), content)
+        val backup = json.decodeFromString(ConfigBackup.serializer(), RecruitProfileMigration.migrate(content, json))
         if (backup.version > CURRENT_VERSION) {
             throw LocalizedException(
                 uiTextOf(R.string.settings_import_unsupported_version, backup.version, CURRENT_VERSION)

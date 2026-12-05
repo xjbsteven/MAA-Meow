@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - dev
+      - integration/official-20261205
   pull_request:
     branches:
       - main
@@ -23,9 +24,13 @@ on:
         required: false
         default: ''
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-26
 
     steps:
       - name: Checkout
@@ -69,6 +74,7 @@ jobs:
         run: |
           TAG_ARG=""
           MAA_TAG="${{ github.event.inputs.maa_tag }}"
+          if [ "${{ github.ref_name }}" = "integration/official-20261205" ]; then MAA_TAG="v6.23.3"; fi
           if [ -n "$MAA_TAG" ] && [ "$MAA_TAG" != "latest" ]; then
             TAG_ARG="--tag $MAA_TAG"
           fi
@@ -83,6 +89,72 @@ jobs:
             MAAFW_ARG="--maafw-tag $MAAFW_TAG"
           fi
           python scripts/setup_maa_core.py --clean $TAG_ARG $REPO_ARG $MAAFW_ARG
+
+      - name: Checkout matching custom Core source
+        if: github.ref_name == 'integration/official-20261205'
+        uses: actions/checkout@v7
+        with:
+          repository: xjbsteven/MaaAssistantArknights
+          ref: 4cb73970622a1cd7bf07963f7e7f4302cf18319c
+          path: custom-core
+          fetch-depth: 0
+
+      - name: Smoke-test custom Core helpers
+        if: github.ref_name == 'integration/official-20261205'
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror -I custom-core/src/MaaCore \
+            custom-core/tests/custom/CustomSchedulingLogicSmoke.cpp -o "$RUNNER_TEMP/maa-custom-smoke"
+          "$RUNNER_TEMP/maa-custom-smoke"
+
+      - name: Setup NDK for custom Core
+        if: github.ref_name == 'integration/official-20261205'
+        id: custom-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+
+      - name: Compile and stage matching custom Core
+        if: github.ref_name == 'integration/official-20261205'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd custom-core
+          git submodule update --init --depth 1 src/MaaUtils
+          python3 tools/maadeps-download.py arm64-android
+          CORE_SHA=$(git rev-parse HEAD)
+          CORE_VERSION="v6.23.4-alpha.0.custom.${CORE_SHA}"
+          cmake -B build --preset android-publish-arm64 \
+            -DCMAKE_TOOLCHAIN_FILE="${{ steps.custom-ndk.outputs.ndk-path }}/build/cmake/android.toolchain.cmake" \
+            -DMAA_HASH_VERSION="$CORE_VERSION"
+          cmake --build build --parallel 4
+          cmake --install build --prefix install
+          test -s install/libMaaCore.so
+          test -s install/libMaaUtils.so
+          test -s install/resource/tasks/tasks.json
+          cd ..
+          CORE_VERSION="v6.23.4-alpha.0.custom.$(git -C custom-core rev-parse HEAD)"
+          cp custom-core/install/libMaaCore.so app/src/main/jniLibs/arm64-v8a/libMaaCore.so
+          cp custom-core/install/libMaaUtils.so app/src/main/jniLibs/arm64-v8a/libMaaUtils.so
+          rm -rf app/src/main/assets/MaaSync/MaaResource
+          mkdir -p app/src/main/assets/MaaSync/MaaResource
+          cp -R custom-core/install/resource/. app/src/main/assets/MaaSync/MaaResource/
+          rm -rf app/src/main/jniLibs/x86_64
+          printf '%s\n' "$CORE_VERSION" > .maaversion
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          version = Path('.maaversion').read_text().strip()
+          library = Path('app/src/main/jniLibs/arm64-v8a/libMaaCore.so').read_bytes()
+          assert version.encode() in library, 'APK Core binary is not custom build'
+          tasks = json.loads(Path('app/src/main/assets/MaaSync/MaaResource/tasks/tasks.json').read_text())
+          for key in ('InfrastEnterPresetPage', 'InfrastPresetSwitchButton', 'InfrastRewardRecycleProduct'):
+              assert key in tasks, f'missing Core task {key}'
+          ds = json.loads(Path('app/src/main/assets/MaaSync/MaaResource/tasks/Stages/DS.json').read_text())
+          assert all(key in ds for key in ('DS-6', 'DS-7', 'DS-8')), 'missing DS navigation'
+          print('Custom Core identity and DS navigation verified:', version)
+          PY
 
       - name: Print MAA Resource version
         run: cat app/src/main/assets/MaaSync/MaaResource/version.json
@@ -101,6 +173,9 @@ jobs:
         with:
           name: lint-report
           path: app/build/reports/lint-results-debug.html
+
+      - name: Run Android unit and custom protocol tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
         env:
